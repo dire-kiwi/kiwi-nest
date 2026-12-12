@@ -188,8 +188,8 @@ The web UI's users can log in with their GitHub accounts instead of a password:
 
 1. Make an OAuth app on GitHub (Settings → Developer settings → OAuth Apps), with the callback URL
    `https://kn.example.com/v1/session/github/callback` (your `--api-domain`), and generate a client secret. GitHub
-   doesn't have to reach that address, only your browser does, so a LAN-only API is fine. An OAuth app has one callback
-   URL, so make one for each cluster.
+   doesn't have to reach that address, only your browser does, so a LAN-only API is fine. One app can serve
+   several clusters: add each one's URL as another redirect URI. Leave wildcard matching off.
 2. On the server's host, save the secret where only the server reads it:
 
    ```sh
