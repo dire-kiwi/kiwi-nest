@@ -40,7 +40,7 @@ binaries: server, node and CLI in one), and the CLI for macOS, `…-aarch64-appl
 Download yours and check it:
 
 ```sh
-V=0.3.0   # the release
+V=0.4.0   # the release
 T=x86_64-unknown-linux-musl
 curl -fLO https://github.com/dire-kiwi/kiwi-nest/releases/download/v$V/kiwi-nest-$V-$T
 curl -fLO https://github.com/dire-kiwi/kiwi-nest/releases/download/v$V/SHA256SUMS
@@ -228,7 +228,7 @@ jobs:
     runs-on: ubuntu-latest      # it must reach the server's API: a self-hosted runner for a LAN-only cluster
     steps:
       - uses: actions/checkout@v4
-      - uses: dire-kiwi/kiwi-nest@v0.3.0
+      - uses: dire-kiwi/kiwi-nest@v0.4.0
         id: preview
         with:
           server: https://kn.example.com
@@ -250,7 +250,7 @@ the preview's data. `ca-cert:` takes the internal CA's PEM, from a secret.
 On the server's host, as root:
 
 ```sh
-sudo kiwi-nest upgrade                 # the latest release; --version 0.3.0 for another
+sudo kiwi-nest upgrade                 # the latest release; --version 0.4.0 for another
 sudo kiwi-nest upgrade --from ./dist   # or a directory of release files with their SHA256SUMS
 ```
 
