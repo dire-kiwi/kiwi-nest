@@ -88,6 +88,11 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: MIGRATION_8,
         then: None,
     },
+    // 9: the GitHub account each of the web UI's users may log in with.
+    Migration {
+        sql: MIGRATION_9,
+        then: None,
+    },
 ];
 
 const MIGRATION_1: &str = r#"
@@ -290,6 +295,13 @@ const MIGRATION_7: &str = r#"
 
 const MIGRATION_8: &str = r#"
     ALTER TABLE apps ADD COLUMN access TEXT NOT NULL DEFAULT 'public';
+    "#;
+
+const MIGRATION_9: &str = r#"
+    -- GitHub's numeric ID, which never changes hands, and the login it had when it was linked, to show.
+    ALTER TABLE users ADD COLUMN github_id INTEGER;
+    ALTER TABLE users ADD COLUMN github_login TEXT;
+    CREATE UNIQUE INDEX users_by_github ON users (github_id) WHERE github_id IS NOT NULL;
     "#;
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;

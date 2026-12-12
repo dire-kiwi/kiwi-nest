@@ -776,12 +776,12 @@ command with what it acts on and who asked), on a thread of its own, in WAL
 - **Actions:** suspend, resume (which wakes a suspended or idle app and returns once it's up), logs (followed as
   they come), back up now, cordon and uncordon. Deploying and deleting stay with the CLI and CI.
 - **Users and logins.** The UI's users are made with an admin token (`kiwi-nest user add NAME`, which asks for the
-  password; `user list|passwd|delete`), and each may do what an admin token may. Passwords (at least 10 characters)
+  password; `user list|passwd|github|delete`), and each may do what an admin token may. Passwords (at least 10 characters)
   are kept as Argon2id hashes. Logging in (`POST /session`) gives a session: a random token in a cookie
   (`__Host-kn-session`) that's `HttpOnly`, `Secure`, `SameSite=Strict` and, through the `__Host-` prefix, host-only,
   so no script can read it and no app on a sibling domain can set one. The server keeps the token's hash. A session
-  ends after 12 hours unused, after 7 days in any case, on logging out, and when the user's password changes or the
-  user is deleted. After five failed logins for a name, the next is refused for a second, doubling with each failure
+  ends after 12 hours unused, after 7 days in any case, on logging out, and when the user's password or linked
+  GitHub account changes or the user is deleted. After five failed logins for a name, the next is refused for a second, doubling with each failure
   up to 15 minutes; a name that doesn't exist takes as long to refuse. At most four passwords are checked at once,
   since each check takes memory on purpose. The lockout is by name alone, on purpose: a limit by client (its address,
   from the ingress's `X-Forwarded-For`) would let anyone with many addresses keep guessing at a password. The price is
@@ -789,6 +789,18 @@ command with what it acts on and who asked), on a thread of its own, in WAL
   time. Tokens aren't affected, so the CLI still works, and the clusters
   this is for put few people at the login page; a client limit in front of it belongs to the ingress if it's ever
   needed.
+- **Logging in with GitHub** (`--github-client-id`, `--github-client-secret-file`; `kn-server`'s `github`) is another
+  way to the same session, for users an admin linked to their GitHub account (`kiwi-nest user github NAME LOGIN`,
+  `--unlink`). Logging in never makes a user, so an account nobody linked gets nowhere, and the password stays for when
+  GitHub is down. It's GitHub's web flow through an OAuth app of the cluster's owner: `GET /session/github` sends the
+  browser there with a random state and a PKCE challenge, and `/session/github/callback` redeems the code from the
+  server, asks whose token it got, and drops the token (it has no scopes). The state and the verifier stay in the
+  browser meanwhile, in a 10-minute `__Host-` cookie that's `SameSite=Lax` (GitHub's page sends the browser back, so
+  `Strict` wouldn't come along), so only the browser that started a login can finish it, and the server keeps nothing
+  about unfinished ones. Accounts are matched by GitHub's numeric ID, looked up when they're linked, not by a login
+  that can be renamed and taken by someone else. Linking another account, or none, ends the user's sessions. Logging
+  out ends the session here, not at GitHub. The browser makes every hop but two from the server to GitHub, so an API
+  that's only for the LAN works.
 - **Cross-site requests are refused.** The apps' domains are siblings of the server's (`blog.example.com`,
   `kn.example.com`), which browsers count as the same *site*, so `SameSite=Strict` alone would still let an app's
   page (a pull request's preview, say) send requests with the cookie. So a request carrying it is refused unless
@@ -1012,6 +1024,7 @@ for macOS.
 | D32 | A preview's domain, idle timeout, backups and access are set at deploy time by the CLI rewriting the bundle's `x-kiwi-nest` (`deploy --domain`), not by the server. | One bundle serves production and every preview, the server and nodes check an ordinary bundle, and nothing new crosses the agent link. Overrides kept by the server would have to reach the node's generated Compose file and be recorded with every generation; templating the bundle would bring back the interpolation D12 refuses. |
 | D33 | A LAN-only app is refused at the ingress by the TCP peer's address (`remote_ip`) against `--lan-cidr`, with the unknown host's 404, before basic auth. | No header can change the peer, so a tunnel's or proxy's requests are refused whatever `X-Forwarded-For` or `CF-Connecting-IP` they carry. Caddy's `client_ip` reads those headers from trusted proxies, and one wrong proxy setting would let a forged one in; it would also tie the check to Cloudflare. Refusing before basic auth and the gateway means a refused request wakes nothing and learns nothing; a 403 would say the name is served. DNS alone (no public record) stops nobody who sends the name through the tunnel. |
 | D34 | An app calls another through its own node's gateway, at `NAME.internal`, if it lists it in `x-kiwi-nest.uses`; the gateway knows the caller by the peer's address on the caller's Docker networks, and the caller joins the callee's nest. | The peer is the only thing a container can't forge, as for D33, and the gateway already wakes idle apps and holds their leases. Going through the ingress can't tell one container from another (a node's containers reach another host masqueraded as the node), and LAN-only apps would refuse them from the ingress's own host. A callee-side allow list (`allow_from`) would need the caller's name on every request, which only an address or a token can carry; tokens in the caller's environment would leak into logs and previews. Joining the nest keeps both on one node without calls crossing to another node's gateway, which would need nodes to trust each other. Attaching the caller to the callee's network would skip the gateway (no waking) and expose all of the callee's services. |
+| D35 | The web UI logs in with GitHub directly, for users an admin linked by their account's numeric ID. | Everyone who runs these clusters has a GitHub account, with its own second factor, so there's no identity service to run or pay for in between. Letting in a GitHub organization's members would give admin rights by a list kept elsewhere; linking keeps the server's users the only list, and their names in each app's history. |
 
 ## Build plan
 

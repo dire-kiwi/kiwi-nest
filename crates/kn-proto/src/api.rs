@@ -49,9 +49,13 @@
 //! | `POST /session` | [`Login`] | [`SessionInfo`], and the session cookie ([`SESSION_COOKIE`]) |
 //! | `GET /session` | | [`SessionInfo`] |
 //! | `DELETE /session` | | `204 No Content`, and the cookie cleared |
+//! | `GET /session/methods` | | [`LoginMethods`] |
+//! | `GET /session/github` | | A redirect to GitHub, which sends the browser back to `/session/github/callback` |
 //! | `GET /users` | | `Vec<`[`UserInfo`]`>` |
 //! | `POST /users` | [`CreateUser`] | [`UserInfo`] |
 //! | `PUT /users/{name}/password` | [`SetPassword`] | `204 No Content` |
+//! | `PUT /users/{name}/github` | [`LinkGithub`] | [`UserInfo`] |
+//! | `DELETE /users/{name}/github` | | [`UserInfo`] |
 //! | `DELETE /users/{name}` | | `204 No Content` |
 //! | `GET /upgrade` | | [`UpgradeStatus`] (admin): the server's release rolling out to the nodes |
 //! | `POST /upgrade` | | [`UpgradeStatus`] (admin): try the nodes again, after a failure halted the rollout |
@@ -701,6 +705,9 @@ pub struct UserInfo {
     pub created_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_login_at: Option<String>,
+    /// The GitHub account they may log in with, by its login when it was linked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github: Option<String>,
 }
 
 /// `POST /users`.
@@ -708,6 +715,18 @@ pub struct UserInfo {
 pub struct CreateUser {
     pub name: String,
     pub password: String,
+}
+
+/// `PUT /users/{name}/github`: let a user log in with this GitHub account, and no other.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinkGithub {
+    pub login: String,
+}
+
+/// `GET /session/methods`: how users may log in to the web UI, besides their password.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoginMethods {
+    pub github: bool,
 }
 
 /// `PUT /users/{name}/password`.

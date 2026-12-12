@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { api, ApiError, setUnauthorizedHandler, type SessionInfo, type VersionInfo } from './api'
+import { api, ApiError, GITHUB_LOGIN, setUnauthorizedHandler, type SessionInfo, type VersionInfo } from './api'
 import { ErrorBox } from './components'
 import { useRoute } from './hooks'
 import { AppDetail } from './views/AppDetail'
@@ -16,6 +16,20 @@ const VIEWS: [string, string][] = [
   ['/volumes', 'Volumes'],
   ['/backups', 'Backups'],
 ]
+
+/** Why a login through GitHub failed, by the code the server sends back in `/?login_error=`. */
+const LOGIN_ERRORS: Record<string, string> = {
+  expired: 'That GitHub login took too long, or another was started. Try again.',
+  denied: 'GitHub cancelled the login.',
+  failed: 'Logging in through GitHub failed. Try again, or see the server’s log.',
+  unlinked: 'That GitHub account isn’t linked to a user. An admin can link it with: kiwi-nest user github NAME LOGIN',
+}
+
+/** The error a login through GitHub came back with, if any. */
+function githubError(): Error | undefined {
+  const code = new URLSearchParams(window.location.search).get('login_error')
+  return code ? new Error(LOGIN_ERRORS[code] ?? 'Logging in through GitHub failed.') : undefined
+}
 
 export function App() {
   // undefined: not known yet; null: logged out.
@@ -50,7 +64,17 @@ function Login({ onLogin, version }: { onLogin: (s: SessionInfo) => void; versio
   const [user, setUser] = useState('')
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<Error>()
+  const [error, setError] = useState<Error | undefined>(githubError)
+  const [github, setGithub] = useState(false)
+
+  useEffect(() => {
+    // Shown once: a reload starts afresh.
+    if (window.location.search) window.history.replaceState(null, '', window.location.pathname + window.location.hash)
+    api.loginMethods().then(
+      (m) => setGithub(m.github),
+      () => {},
+    )
+  }, [])
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
@@ -88,6 +112,11 @@ function Login({ onLogin, version }: { onLogin: (s: SessionInfo) => void; versio
         <button className="btn btn-primary" type="submit" disabled={busy}>
           {busy ? 'Logging in…' : 'Log in'}
         </button>
+        {github && (
+          <a className="btn btn-secondary" href={GITHUB_LOGIN}>
+            Log in with GitHub
+          </a>
+        )}
         {version && <p className="small muted">server {version.version}</p>}
       </form>
     </main>

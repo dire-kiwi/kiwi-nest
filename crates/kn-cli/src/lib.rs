@@ -22,9 +22,9 @@ use clap::{Args, Subcommand, ValueEnum};
 use futures_util::StreamExt;
 use kn_proto::api::{
     Accepted, AppInfo, AppSummary, ChangeStatus, CreateToken, CreateUser, CreatedToken, DeleteQuery, DeployDirectory,
-    DeployQuery, ErrorBody, ForgetQuery, Forgot, GcQuery, GcReport, LabelRequest, LogsQuery, NestInfo, NodeInfo,
-    PruneQuery, PruneReport, RegistryInfo, SetPassword, TokenInfo, TokenKind, UserInfo, VolumeInfo, VolumeQuery,
-    WaitQuery, WhoAmI,
+    DeployQuery, ErrorBody, ForgetQuery, Forgot, GcQuery, GcReport, LabelRequest, LinkGithub, LogsQuery, NestInfo,
+    NodeInfo, PruneQuery, PruneReport, RegistryInfo, SetPassword, TokenInfo, TokenKind, UserInfo, VolumeInfo,
+    VolumeQuery, WaitQuery, WhoAmI,
 };
 use kn_proto::backup::{BackupInfo, BackupQuery, BackupResult, ListQuery};
 use kn_proto::state::Access;
@@ -484,6 +484,17 @@ pub enum UserCommand {
         /// Read the password from the first line of standard input, rather than asking for it.
         #[arg(long)]
         password_stdin: bool,
+    },
+    /// Let a user log in with a GitHub account, instead of any linked before; it logs them out everywhere. The server
+    /// needs a GitHub OAuth app (`server --github-client-id`).
+    Github {
+        name: String,
+        /// The account's login on GitHub.
+        #[arg(required_unless_present = "unlink")]
+        login: Option<String>,
+        /// Unlink the user's GitHub account, leaving their password.
+        #[arg(long, conflicts_with = "login")]
+        unlink: bool,
     },
     /// Delete a user, and end their sessions.
     Delete { name: String },
@@ -1849,7 +1860,7 @@ async fn user(client: &Client, cmd: UserCommand) -> anyhow::Result<()> {
                 println!("{}", serde_json::to_string_pretty(&users)?);
             } else {
                 print_table(
-                    &["NAME", "CREATED", "LAST LOGIN"],
+                    &["NAME", "CREATED", "LAST LOGIN", "GITHUB"],
                     users
                         .iter()
                         .map(|u| {
@@ -1857,6 +1868,7 @@ async fn user(client: &Client, cmd: UserCommand) -> anyhow::Result<()> {
                                 u.name.clone(),
                                 u.created_at.clone(),
                                 u.last_login_at.clone().unwrap_or_else(|| "never".into()),
+                                u.github.clone().unwrap_or_default(),
                             ]
                         })
                         .collect(),
@@ -1873,6 +1885,24 @@ async fn user(client: &Client, cmd: UserCommand) -> anyhow::Result<()> {
                 )
                 .await?;
             println!("changed {name}'s password; their sessions have ended");
+        }
+        UserCommand::Github { name, login, unlink: _ } => {
+            let path = format!("/users/{name}/github");
+            match login {
+                Some(login) => {
+                    let u: UserInfo = client
+                        .json(client.req(reqwest::Method::PUT, &path).json(&LinkGithub { login }))
+                        .await?;
+                    println!(
+                        "{name} can log in as {} on GitHub; their sessions have ended",
+                        u.github.unwrap_or_default()
+                    );
+                }
+                None => {
+                    let _: UserInfo = client.json(client.req(reqwest::Method::DELETE, &path)).await?;
+                    println!("unlinked {name} from GitHub; their sessions have ended");
+                }
+            }
         }
         UserCommand::Delete { name } => {
             client

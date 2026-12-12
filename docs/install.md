@@ -182,6 +182,28 @@ kiwi-nest user add you                                             # for the web
 
 The CLI must be at least as new as the server: an older one is refused with a message saying which version to get.
 
+### Logging in with GitHub
+
+The web UI's users can log in with their GitHub accounts instead of a password:
+
+1. Make an OAuth app on GitHub (Settings → Developer settings → OAuth Apps), with the callback URL
+   `https://kn.example.com/v1/session/github/callback` (your `--api-domain`), and generate a client secret. GitHub
+   doesn't have to reach that address, only your browser does, so a LAN-only API is fine. An OAuth app has one callback
+   URL, so make one for each cluster.
+2. On the server's host, save the secret where only the server reads it:
+
+   ```sh
+   sudo install -d -m 0755 /etc/kiwi-nest
+   sudo install -m 0640 -g kiwi-nest /dev/stdin /etc/kiwi-nest/github-client-secret   # paste it, then Ctrl-D
+   ```
+
+3. Add `--github-client-id ID --github-client-secret-file /etc/kiwi-nest/github-client-secret` to the server's flags
+   (in its [drop-in](#each-hosts-own-settings), or to `server init`) and restart it.
+4. Link each user to their account: `kiwi-nest user github you YOUR-GITHUB-LOGIN`.
+
+Only linked accounts get in, each as its user, who may do what an admin token may. `kiwi-nest user list` shows the
+links, and `kiwi-nest user github you --unlink` removes one and logs the user out. The password still works.
+
 ## Previews from pull requests
 
 The repository's own GitHub Action (`action.yml` at the root of this repository) deploys each pull request's

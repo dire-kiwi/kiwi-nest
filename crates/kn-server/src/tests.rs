@@ -23,6 +23,7 @@ pub(crate) struct Env {
     ingress: Option<ingress::IngressConfig>,
     /// The registry, and a fake for its container.
     registry: Option<(registry::RegistryConfig, Arc<dyn registry::container::Container>)>,
+    github: Option<github::GithubConfig>,
     /// The releases the server offers nodes.
     releases: Vec<upgrades::Offer>,
     pub(crate) url: String,
@@ -78,6 +79,7 @@ impl Env {
             server: None,
             ingress,
             registry,
+            github: None,
             releases: Vec::new(),
             url: String::new(),
             admin: String::new(),
@@ -95,6 +97,7 @@ impl Env {
         cfg.ingress = self.ingress.clone();
         cfg.registry = self.registry.as_ref().map(|r| r.0.clone());
         cfg.releases = self.releases.clone();
+        cfg.github = self.github.clone();
         let (server, first) = Server::open_with(cfg, self.registry.as_ref().map(|r| r.1.clone()))
             .await
             .unwrap();
@@ -2533,6 +2536,226 @@ async fn the_web_ui_is_served_and_its_users_log_in() {
             .status(),
         StatusCode::UNAUTHORIZED
     );
+}
+
+/// GitHub, played by the test: `code-LOGIN` logs LOGIN in, if it comes with the verifier of the challenge `state`
+/// has.
+async fn fake_github() -> (String, Arc<std::sync::Mutex<String>>) {
+    use axum::extract::{Path, State};
+    use axum::routing::{get, post};
+    use base64::Engine;
+    use sha2::Digest;
+    type Challenge = Arc<std::sync::Mutex<String>>;
+    fn account(login: &str) -> Option<serde_json::Value> {
+        let (id, kind) = match login {
+            "octocat" => (1, "User"),
+            "mona" => (2, "User"),
+            "acme" => (3, "Organization"),
+            _ => return None,
+        };
+        Some(json!({"id": id, "login": login, "type": kind}))
+    }
+    let challenge = Challenge::default();
+    let app = axum::Router::new()
+        .route(
+            "/login/oauth/access_token",
+            post(
+                |State(challenge): State<Challenge>, axum::Json(b): axum::Json<serde_json::Value>| async move {
+                    let digest = sha2::Sha256::digest(b["code_verifier"].as_str().unwrap());
+                    let ok = b["client_id"] == "id"
+                        && b["client_secret"] == "hush"
+                        && base64::prelude::BASE64_URL_SAFE_NO_PAD.encode(digest) == *challenge.lock().unwrap();
+                    axum::Json(match b["code"].as_str().unwrap().strip_prefix("code-") {
+                        Some(login) if ok => json!({"access_token": login, "scope": "", "token_type": "bearer"}),
+                        // As GitHub does: an error with 200.
+                        _ => json!({"error": "bad_verification_code"}),
+                    })
+                },
+            ),
+        )
+        .route(
+            "/user",
+            get(|h: axum::http::HeaderMap| async move {
+                let login = h["authorization"].to_str().unwrap().strip_prefix("Bearer ").unwrap();
+                axum::Json(account(login).unwrap())
+            }),
+        )
+        .route(
+            "/users/{login}",
+            get(|Path(login): Path<String>| async move {
+                account(&login).map(axum::Json).ok_or(axum::http::StatusCode::NOT_FOUND)
+            }),
+        )
+        .with_state(challenge.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, challenge)
+}
+
+/// The value a response sets a cookie to, if it does.
+fn set_cookie(r: &reqwest::Response, name: &str) -> Option<String> {
+    r.headers().get_all("set-cookie").iter().find_map(|c| {
+        let c = c.to_str().unwrap();
+        assert!(c.contains("; HttpOnly; Secure; SameSite="), "{c}");
+        let (n, v) = c.split(';').next().unwrap().split_once('=').unwrap();
+        (n == name).then(|| v.to_string())
+    })
+}
+
+#[tokio::test]
+async fn linked_users_log_in_through_github() {
+    let mut env = Env::new().await;
+    env.http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let methods = async |env: &Env| -> bool {
+        let r = env
+            .http
+            .get(format!("{}/session/methods", env.url))
+            .send()
+            .await
+            .unwrap();
+        r.json::<kn_proto::api::LoginMethods>().await.unwrap().github
+    };
+    for name in ["ivan", "kim"] {
+        env.req(reqwest::Method::POST, "/users", &env.admin)
+            .json(&json!({"name": name, "password": "long enough pw"}))
+            .send()
+            .await
+            .unwrap();
+    }
+    let link = async |env: &Env, token: &str, name: &str, login: &str| -> StatusCode {
+        env.req(reqwest::Method::PUT, &format!("/users/{name}/github"), token)
+            .json(&json!({"login": login}))
+            .send()
+            .await
+            .unwrap()
+            .status()
+    };
+
+    // Without an OAuth app, there's no such login.
+    assert!(!methods(&env).await);
+    let r = env
+        .http
+        .get(format!("{}/session/github", env.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    assert_eq!(link(&env, &env.admin, "ivan", "octocat").await, StatusCode::NOT_FOUND);
+
+    let (github, challenge) = fake_github().await;
+    let mut cfg = github::GithubConfig::new("id".into(), "hush".into(), "https://kn.example.com");
+    (cfg.site, cfg.api) = (github.clone(), github.clone());
+    env.github = Some(cfg);
+    env.restart().await;
+    assert!(methods(&env).await);
+
+    // Off to GitHub; returns the state's cookie and the state.
+    let start = async |env: &Env| -> (String, String) {
+        let r = env
+            .http
+            .get(format!("{}/session/github", env.url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::SEE_OTHER);
+        let to = reqwest::Url::parse(r.headers()["location"].to_str().unwrap()).unwrap();
+        assert!(
+            to.as_str().starts_with(&format!("{github}/login/oauth/authorize?")),
+            "{to}"
+        );
+        let q: std::collections::HashMap<_, _> = to.query_pairs().into_owned().collect();
+        assert_eq!(q["redirect_uri"], "https://kn.example.com/v1/session/github/callback");
+        assert_eq!(q["code_challenge_method"], "S256");
+        *challenge.lock().unwrap() = q["code_challenge"].clone();
+        (set_cookie(&r, "__Host-kn-github").unwrap(), q["state"].clone())
+    };
+    // And back; returns the session's cookie, or the login page's error.
+    let back = async |env: &Env, cookie: &str, query: &str| -> Result<String, String> {
+        let r = env
+            .http
+            .get(format!("{}/session/github/callback?{query}", env.url))
+            .header("cookie", format!("__Host-kn-github={cookie}"))
+            // As a browser coming from GitHub's page says.
+            .header("sec-fetch-site", "cross-site")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::SEE_OTHER);
+        assert_eq!(set_cookie(&r, "__Host-kn-github").unwrap(), "", "used once");
+        let session = set_cookie(&r, kn_proto::api::SESSION_COOKIE);
+        match r.headers()["location"].to_str().unwrap() {
+            "/" => Ok(session.unwrap()),
+            to => {
+                assert_eq!(session, None);
+                Err(to.strip_prefix("/?login_error=").unwrap().to_string())
+            }
+        }
+    };
+    let log_in = async |env: &Env, login: &str| {
+        let (cookie, state) = start(env).await;
+        back(env, &cookie, &format!("code=code-{login}&state={state}")).await
+    };
+    let failed = |code: &str| Err(code.to_string());
+
+    // An account linked to nobody gets nowhere, even with a user's name.
+    assert_eq!(log_in(&env, "octocat").await, failed("unlinked"));
+
+    // Only an admin links accounts, only people's, and each to one user.
+    let deploy = env.token(json!({"kind": "deploy", "patterns": ["*"]})).await;
+    assert_eq!(link(&env, &deploy, "ivan", "octocat").await, StatusCode::FORBIDDEN);
+    assert_eq!(link(&env, &env.admin, "nobody", "octocat").await, StatusCode::NOT_FOUND);
+    assert_eq!(link(&env, &env.admin, "ivan", "ghost").await, StatusCode::NOT_FOUND);
+    assert_eq!(link(&env, &env.admin, "ivan", "acme").await, StatusCode::BAD_REQUEST);
+    assert_eq!(link(&env, &env.admin, "ivan", "../user").await, StatusCode::BAD_REQUEST);
+    assert_eq!(link(&env, &env.admin, "ivan", "octocat").await, StatusCode::OK);
+    assert_eq!(link(&env, &env.admin, "kim", "octocat").await, StatusCode::CONFLICT);
+
+    let session = async |env: &Env, cookie: &str| {
+        ui_req(env, reqwest::Method::GET, "/session", cookie)
+            .send()
+            .await
+            .unwrap()
+    };
+    let cookie = log_in(&env, "octocat").await.unwrap();
+    let info: kn_proto::api::SessionInfo = session(&env, &cookie).await.json().await.unwrap();
+    assert_eq!(info.user, "ivan");
+    assert_eq!(log_in(&env, "mona").await, failed("unlinked"));
+
+    // A login this browser didn't start, a refused one, and a code that's no good.
+    let (mine, state) = start(&env).await;
+    let query = format!("code=code-octocat&state={state}");
+    assert_eq!(back(&env, "", &query).await, failed("expired"));
+    assert_eq!(back(&env, "other.verifier", &query).await, failed("expired"));
+    assert_eq!(back(&env, &mine, "code=code-octocat").await, failed("expired"));
+    assert_eq!(back(&env, ".v", "code=code-octocat&state=").await, failed("expired"));
+    assert_eq!(
+        back(&env, &format!("{state}.wrong"), &query).await,
+        failed("failed"),
+        "another verifier"
+    );
+    assert_eq!(
+        back(&env, &mine, &format!("error=access_denied&state={state}")).await,
+        failed("denied")
+    );
+    assert_eq!(
+        back(&env, &mine, &format!("code=x&state={state}")).await,
+        failed("failed")
+    );
+
+    // Unlinked, the account's sessions end and it can't log in; the password still can.
+    let r = env
+        .req(reqwest::Method::DELETE, "/users/ivan/github", &env.admin)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.json::<kn_proto::api::UserInfo>().await.unwrap().github, None);
+    assert_eq!(session(&env, &cookie).await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(log_in(&env, "octocat").await, failed("unlinked"));
+    login(&env, "ivan", "long enough pw").await.unwrap();
 }
 
 /// Answers the next command the node gets with `result`; returns its action.

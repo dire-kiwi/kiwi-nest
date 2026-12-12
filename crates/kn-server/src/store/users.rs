@@ -2,11 +2,11 @@
 //!
 //! A user has a name and an Argon2id hash of their password. A session is a random token in the browser's cookie,
 //! stored here only as its SHA-256 (like the API's tokens). It ends after [`SESSION_IDLE`] without use, after
-//! [`SESSION_MAX`] in any case, when its user logs out, and when the user's password changes or the user is
-//! deleted.
+//! [`SESSION_MAX`] in any case, when its user logs out, and when the user's password or linked GitHub account changes
+//! or the user is deleted.
 
 use kn_proto::api::{SessionInfo, UserInfo};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::rfc3339;
 use crate::error::{Error, Result};
@@ -48,34 +48,83 @@ pub fn create(c: &Connection, name: &str, password_hash: &str, now: u64) -> Resu
         name: name.into(),
         created_at: rfc3339(now),
         last_login_at: None,
+        github: None,
     })
 }
 
 pub fn list(c: &Connection) -> Result<Vec<UserInfo>> {
-    let mut st = c.prepare("SELECT name, created_at, last_login_at FROM users ORDER BY name")?;
-    let rows = st.query_map([], |r| {
-        Ok(UserInfo {
-            name: r.get(0)?,
-            created_at: rfc3339(r.get(1)?),
-            last_login_at: r.get::<_, Option<u64>>(2)?.map(rfc3339),
-        })
-    })?;
+    let mut st = c.prepare("SELECT name, created_at, last_login_at, github_login FROM users ORDER BY name")?;
+    let rows = st.query_map([], info)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// A row of `name, created_at, last_login_at, github_login`.
+fn info(r: &Row) -> rusqlite::Result<UserInfo> {
+    Ok(UserInfo {
+        name: r.get(0)?,
+        created_at: rfc3339(r.get(1)?),
+        last_login_at: r.get::<_, Option<u64>>(2)?.map(rfc3339),
+        github: r.get(3)?,
+    })
 }
 
 pub fn get(c: &Connection, name: &str) -> Result<Option<User>> {
     Ok(c.query_row(
         "SELECT id, name, password_hash FROM users WHERE name = ?1",
         [name],
-        |r| {
-            Ok(User {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                password_hash: r.get(2)?,
-            })
-        },
+        user,
     )
     .optional()?)
+}
+
+/// The user linked to the GitHub account with this ID.
+pub fn by_github(c: &Connection, github_id: u64) -> Result<Option<User>> {
+    Ok(c.query_row(
+        "SELECT id, name, password_hash FROM users WHERE github_id = ?1",
+        [github_id],
+        user,
+    )
+    .optional()?)
+}
+
+/// A row of `id, name, password_hash`.
+fn user(r: &Row) -> rusqlite::Result<User> {
+    Ok(User {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        password_hash: r.get(2)?,
+    })
+}
+
+/// Links a user to a GitHub account (its ID and login), or to none, ending every session of theirs, since the old
+/// account may have started them.
+pub fn set_github(c: &mut Connection, name: &str, account: Option<(u64, &str)>) -> Result<UserInfo> {
+    let tx = c.transaction()?;
+    let id: u64 = tx
+        .query_row("SELECT id FROM users WHERE name = ?1", [name], |r| r.get(0))
+        .optional()?
+        .ok_or_else(|| missing(name))?;
+    if let Some((github_id, login)) = account
+        && let Some(other) = by_github(&tx, github_id)?
+        && other.id != id
+    {
+        return Err(Error::Conflict(format!(
+            "the GitHub account `{login}` is linked to the user `{}` already",
+            other.name
+        )));
+    }
+    tx.execute(
+        "UPDATE users SET github_id = ?2, github_login = ?3 WHERE id = ?1",
+        params![id, account.map(|a| a.0), account.map(|a| a.1)],
+    )?;
+    tx.execute("DELETE FROM sessions WHERE user_id = ?1", [id])?;
+    let u = tx.query_row(
+        "SELECT name, created_at, last_login_at, github_login FROM users WHERE id = ?1",
+        [id],
+        info,
+    )?;
+    tx.commit()?;
+    Ok(u)
 }
 
 fn missing(name: &str) -> Error {

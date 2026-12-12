@@ -33,6 +33,10 @@ export interface WhoAmI {
   from?: string[]
 }
 
+export interface LoginMethods {
+  github: boolean
+}
+
 export interface SessionInfo {
   user: string
   created_at: string
@@ -282,9 +286,13 @@ async function json<T>(method: string, path: string, body?: unknown): Promise<T>
   return (await r.json()) as T
 }
 
+/** Where the browser goes to log in through GitHub, which sends it back to the UI. */
+export const GITHUB_LOGIN = `${PREFIX}/session/github`
+
 export const api = {
   session: () => json<SessionInfo>('GET', '/session'),
   login: (user: string, password: string) => json<SessionInfo>('POST', '/session', { user, password }),
+  loginMethods: () => json<LoginMethods>('GET', '/session/methods'),
   logout: () => json<void>('DELETE', '/session'),
   version: () => json<VersionInfo>('GET', '/version'),
   whoami: () => json<WhoAmI>('GET', '/whoami'),

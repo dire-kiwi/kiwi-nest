@@ -104,7 +104,7 @@ All take `--cluster NAME` (omitted below). `kiwi-nest COMMAND --help` has every 
 | `volume create NAME` / `load NAME DIR` / `list` / `inspect NAME` / `delete NAME` / `delete-snapshot NAME APP` | Shared volumes (see the bundle reference). Create, load and delete need an admin token |
 | `backup app NAME` / `backup list` | Backups to the server's targets. **`dire` has no backup targets yet** (a follow-up of PRO-9), so don't count on them |
 | `token create deploy --name N --pattern P [--from APP]` / `token list` / `token revoke ID` | Admin only. See "CI" below |
-| `user add NAME` | Web UI users (admin only). The UI is at `https://kn.dire.nz` |
+| `user add NAME` / `user github NAME LOGIN` | Web UI users (admin only), and the GitHub account each may log in with (`--unlink` removes it; needs the server's `--github-client-id`). The UI is at `https://kn.dire.nz` |
 
 Names (apps, nests, volumes): lowercase letters, digits and `-`, at most 50, starting and ending with a letter or
 digit. App statuses: `deploying`, `running`, `idle` (stopped for being idle, or its last start failed; a request
