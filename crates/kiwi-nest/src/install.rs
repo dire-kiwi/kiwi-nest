@@ -60,6 +60,13 @@ pub struct InitArgs {
     /// Who the API's domain (with the web UI) and the registry's are served to: public, or lan (--lan-cidr only).
     #[arg(long, default_value = "public", value_name = "ACCESS", value_parser = ["public", "lan"])]
     infra_access: String,
+    /// Let the web UI's users log in with GitHub, through this OAuth app's client ID. Its callback URL must be
+    /// https://API_DOMAIN/v1/session/github/callback. `kiwi-nest user github` links users to their accounts.
+    #[arg(long, value_name = "ID", requires = "github_client_secret_file")]
+    github_client_id: Option<String>,
+    /// The file holding the OAuth app's client secret (readable by the kiwi-nest user).
+    #[arg(long, value_name = "FILE", requires = "github_client_id")]
+    github_client_secret_file: Option<PathBuf>,
     /// The ingress's port for HTTP.
     #[arg(long, default_value_t = 80)]
     http_port: u16,
@@ -264,12 +271,17 @@ pub async fn server_init(global: &kn_cli::GlobalArgs, a: InitArgs) -> anyhow::Re
         ("--acme-email", a.acme_email.clone()),
         ("--acme-ca", a.acme_ca.clone()),
         ("--registry-domain", a.registry_domain.clone()),
+        ("--github-client-id", a.github_client_id.clone()),
     ] {
         if let Some(v) = v {
             args.extend([s(flag), v]);
         }
     }
-    for (flag, p) in [("--certs-dir", &a.certs_dir), ("--backup-targets", &a.backup_targets)] {
+    for (flag, p) in [
+        ("--certs-dir", &a.certs_dir),
+        ("--backup-targets", &a.backup_targets),
+        ("--github-client-secret-file", &a.github_client_secret_file),
+    ] {
         if let Some(p) = p {
             args.extend([s(flag), absolute(p.clone())?.display().to_string()]);
         }

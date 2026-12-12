@@ -84,6 +84,13 @@ pub struct ServerArgs {
     /// --lan-cidr's addresses; nodes and the CLI must then reach them from there).
     #[arg(long, default_value = "public", value_name = "ACCESS", value_parser = ["public", "lan"])]
     pub infra_access: String,
+    /// Let the web UI's users log in with GitHub, through this OAuth app's client ID. Its callback URL must be
+    /// https://API_DOMAIN/v1/session/github/callback. `kiwi-nest user github` links users to their accounts.
+    #[arg(long, value_name = "ID", requires_all = ["github_client_secret_file", "api_domain"])]
+    pub github_client_id: Option<String>,
+    /// The file holding the OAuth app's client secret.
+    #[arg(long, value_name = "FILE", requires = "github_client_id")]
+    pub github_client_secret_file: Option<PathBuf>,
     /// How often the ingress's configuration is checked, so a restarted Caddy gets it back.
     #[arg(long, default_value = "10s")]
     pub ingress_sync: String,
@@ -316,6 +323,25 @@ pub fn config(args: ServerArgs) -> anyhow::Result<(kn_server::ServerConfig, Sock
             "--poll-timeout must be between 1s and {}s",
             kn_proto::agent::MAX_POLL_SECS
         );
+    }
+    if let (Some(id), Some(file), Some(domain)) =
+        (args.github_client_id, &args.github_client_secret_file, &args.api_domain)
+    {
+        let secret = std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
+        let secret = secret.trim();
+        if id.trim().is_empty() || secret.is_empty() {
+            bail!("--github-client-id and the file of --github-client-secret-file can't be empty");
+        }
+        // With `--ingress http`, the proxy in front handles TLS, on its usual port.
+        let port = match (args.ingress, args.https_port) {
+            (IngressMode::Http, _) | (_, 443) => String::new(),
+            (_, p) => format!(":{p}"),
+        };
+        cfg.github = Some(kn_server::github::GithubConfig::new(
+            id.trim().into(),
+            secret.into(),
+            &format!("https://{domain}{port}"),
+        ));
     }
     let tls = match args.ingress {
         IngressMode::None => None,

@@ -9,7 +9,7 @@
 //! - [`api`] is the API for the CLI, and [`agent`] the link for nodes.
 //! - [`backups`] is the backup targets, the schedule, and backups (and restores) of the server's own state.
 //! - [`ingress`] configures the cluster's Caddy.
-//! - [`ui`] serves the web UI, and logs its users in.
+//! - [`ui`] serves the web UI, and logs its users in; [`github`] does through GitHub.
 //! - [`registry`] runs the cluster's image registry, checks its credentials and collects its garbage.
 //! - [`upgrades`] offers the server's release to older nodes, one at a time.
 //!
@@ -29,6 +29,7 @@ pub mod auth;
 pub mod backups;
 pub mod bundles;
 pub mod error;
+pub mod github;
 pub mod hub;
 pub mod ingress;
 pub mod registry;
@@ -93,6 +94,8 @@ pub struct ServerConfig {
     pub upgrade_restart_timeout: Duration,
     /// How often the rollout looks for a node to upgrade.
     pub upgrade_check_interval: Duration,
+    /// The GitHub OAuth app the web UI's users may log in through, if any.
+    pub github: Option<github::GithubConfig>,
 }
 
 impl ServerConfig {
@@ -114,6 +117,7 @@ impl ServerConfig {
             upgrade_timeout: Duration::from_secs(600),
             upgrade_restart_timeout: Duration::from_secs(180),
             upgrade_check_interval: Duration::from_secs(5),
+            github: None,
         }
     }
 }
@@ -135,6 +139,7 @@ pub struct Inner {
     /// The web UI's failed logins, and the limit on passwords checked at once.
     pub logins: ui::Logins,
     pub upgrades: Arc<upgrades::Upgrades>,
+    pub github: Option<github::Github>,
 }
 
 impl Deref for Server {
@@ -181,6 +186,7 @@ impl Server {
             .clone()
             .map(|i| ingress::Ingress::new(i, &cfg.state_dir).map(Arc::new))
             .transpose()?;
+        let github = cfg.github.clone().map(github::Github::new).transpose()?;
         let store = Store::open(&cfg.state_dir.join("server.sqlite"))?;
         let bundles = Arc::new(Bundles::open(cfg.state_dir.join("bundles"))?);
         let hub = Arc::new(Hub::new(cfg.offline_after));
@@ -216,6 +222,7 @@ impl Server {
             ingress,
             registry,
             logins: ui::Logins::default(),
+            github,
         }));
         Ok((server, first))
     }

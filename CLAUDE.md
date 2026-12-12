@@ -115,8 +115,8 @@ The CLI goes to `--node-api` if given, else `--server` with `--token`, else the 
   (placing new nests: a pure filter and score, with table tests), `hub` (in memory: online nodes, waking polls,
   callers waiting on commands), `api` (for the CLI), `agent` (for nodes), `ingress` (Caddy's generated
   configuration, kept loaded through its admin API), `ui` (the embedded web UI, logins, and the same-origin and JSON
-  checks on requests with its session cookie) and `registry` (the `registry:3` container, the credential check
-  Caddy asks for every request, garbage collection in `gc.rs` with table tests, image references in `refs.rs`; its
+  checks on requests with its session cookie), `github` (logging in to it through GitHub) and
+  `registry` (the `registry:3` container, the credential check Caddy asks for every request, garbage collection in `gc.rs` with table tests, image references in `refs.rs`; its
   `tests.rs` uses a fake registry).
 - `crates/kn-install`: installing on a machine: `layout` (releases side by side, `current`), `checksums`
   (`SHA256SUMS`), `release` (fetching releases from GitHub or a directory), `systemd` (units and each host's drop-in),

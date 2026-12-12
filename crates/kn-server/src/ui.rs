@@ -10,7 +10,8 @@
 //! it), `Secure`, `SameSite=Strict` and host-only through the `__Host-` prefix, so an app on a sibling domain can't
 //! set one. The server keeps only the token's hash; see [`crate::store::users`] for how long a session lasts. After
 //! a few failed logins for a name, the next is refused for a while, doubling each time; at most a few passwords are
-//! checked at once, since each check takes memory on purpose.
+//! checked at once, since each check takes memory on purpose. A user linked to a GitHub account can log in through
+//! GitHub instead, to the same session; see [`crate::github`].
 //!
 //! **Requests with the cookie** ([`check_cookie_request`]). Apps live on the cluster's other domains, which a browser
 //! counts as the same *site* as the server's, so `SameSite` alone doesn't keep their pages from sending the cookie.
@@ -39,6 +40,7 @@ use rust_embed::RustEmbed;
 use crate::Server;
 use crate::auth::{self, Caller};
 use crate::error::{Error, Result};
+use crate::github;
 use crate::store::{self, users};
 
 /// The built UI, or a page saying it wasn't built (chosen by `build.rs`).
@@ -61,9 +63,16 @@ pub fn router() -> Router<Server> {
     let p = kn_proto::API_PREFIX;
     Router::new()
         .route(&format!("{p}/session"), get(session_info).post(login).delete(logout))
+        .route(&format!("{p}/session/methods"), get(github::methods))
+        .route(&format!("{p}/session/github"), get(github::start))
+        .route(&format!("{p}/session/github/callback"), get(github::callback))
         .route(&format!("{p}/users"), get(user_list).post(user_create))
         .route(&format!("{p}/users/{{name}}"), delete(user_delete))
         .route(&format!("{p}/users/{{name}}/password"), put(user_password))
+        .route(
+            &format!("{p}/users/{{name}}/github"),
+            put(github::link).delete(github::unlink),
+        )
         // `kiwi-nest user …` uses these too.
         .route_layer(axum::middleware::from_fn(crate::api::refuse_older_clis))
 }
@@ -161,7 +170,7 @@ fn new_session_token() -> String {
     format!("kns_{}", hex::encode(bytes))
 }
 
-fn session_cookie(token: &str) -> HeaderValue {
+pub(crate) fn session_cookie(token: &str) -> HeaderValue {
     HeaderValue::from_str(&format!(
         "{SESSION_COOKIE}={token}; Path=/; HttpOnly; Secure; SameSite=Strict"
     ))
@@ -176,7 +185,7 @@ fn cleared_cookie() -> HeaderValue {
 }
 
 /// The values of the cookies called `name`.
-fn cookies<'a>(headers: &'a HeaderMap, name: &str) -> Vec<&'a str> {
+pub(crate) fn cookies<'a>(headers: &'a HeaderMap, name: &str) -> Vec<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -304,6 +313,23 @@ async fn session_info(State(s): State<Server>, parts: Parts) -> Result<axum::Jso
     }
 }
 
+/// Starts a session for a user who proved who they are; returns its token, for the cookie.
+pub(crate) async fn start_session(s: &Server, user_id: u64) -> Result<(String, SessionInfo)> {
+    let token = new_session_token();
+    let h = auth::hash(&token);
+    let info = s
+        .store
+        .call(move |c| {
+            let now = store::now();
+            users::start_session(c, user_id, &h, now)?;
+            users::session(c, &h, now)?
+                .map(|(_, info)| info)
+                .ok_or_else(|| Error::Internal(anyhow::anyhow!("the new session is gone")))
+        })
+        .await?;
+    Ok((token, info))
+}
+
 async fn login(State(s): State<Server>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Result<Response> {
     check_cookie_request(&method, &uri, &headers)?;
     let req: Login = serde_json::from_slice(&body)
@@ -339,18 +365,7 @@ async fn login(State(s): State<Server>, method: Method, uri: Uri, headers: Heade
         return Err(wrong());
     };
     s.logins.succeeded(&name);
-    let token = new_session_token();
-    let (h, id) = (auth::hash(&token), user.id);
-    let info = s
-        .store
-        .call(move |c| {
-            let now = store::now();
-            users::start_session(c, id, &h, now)?;
-            users::session(c, &h, now)?
-                .map(|(_, info)| info)
-                .ok_or_else(|| Error::Internal(anyhow::anyhow!("the new session is gone")))
-        })
-        .await?;
+    let (token, info) = start_session(&s, user.id).await?;
     tracing::info!(user = user.name, "logged in");
     let mut resp = axum::Json(info).into_response();
     resp.headers_mut().insert(header::SET_COOKIE, session_cookie(&token));

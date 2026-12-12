@@ -150,6 +150,11 @@ code {
   font-size: 1.4rem;
 }
 
+.login a.btn {
+  text-align: center;
+  text-decoration: none;
+}
+
 .login label {
   display: flex;
   flex-direction: column;
